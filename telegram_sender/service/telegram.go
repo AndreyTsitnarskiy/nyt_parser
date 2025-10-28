@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"telegram_sender/config"
 	"telegram_sender/models"
 	"time"
@@ -48,9 +49,24 @@ func NewTelegramService(cfg *config.Config) (*TelegramService, error) {
 	}, nil
 }
 
+// cleanTitle убирает лишнее форматирование из заголовка
+func cleanTitle(title string) string {
+	// Убираем ** в начале и конце если они есть
+	title = strings.TrimPrefix(title, "**")
+	title = strings.TrimSuffix(title, "**")
+	// Убираем лишние кавычки если они есть
+	title = strings.TrimPrefix(title, "\"")
+	title = strings.TrimSuffix(title, "\"")
+	title = strings.TrimSpace(title)
+	return title
+}
+
 func (ts *TelegramService) SendNewsWithImage(news models.LLMResult, imagePath string) error {
-	// Формируем полный текст с заголовком
-	fullText := fmt.Sprintf("**%s**\n\n%s", news.RussianTitle, news.RussianContent)
+	// Очищаем заголовок от лишнего форматирования
+	cleanTitle := cleanTitle(news.RussianTitle)
+
+	// Формируем полный текст - используем очищенный заголовок и содержание
+	fullText := fmt.Sprintf("**%s**\n\n%s", cleanTitle, news.RussianContent)
 
 	log.Printf("  📏 Full text length: %d characters", len(fullText))
 
@@ -91,11 +107,14 @@ func (ts *TelegramService) SendNewsWithImage(news models.LLMResult, imagePath st
 
 // Альтернативный метод отправки для длинных текстов
 func (ts *TelegramService) sendWithAlternativeMethod(news models.LLMResult, imagePath string) error {
+	// Очищаем заголовок
+	cleanTitle := cleanTitle(news.RussianTitle)
+
 	// Метод 1: Пытаемся отправить как документ с подписью
 	doc := &telebot.Document{
 		File:     telebot.FromDisk(imagePath),
-		Caption:  fmt.Sprintf("**%s**\n\n%s", news.RussianTitle, news.RussianContent),
-		FileName: "image.jpg", // Можно извлечь имя файла из пути
+		Caption:  fmt.Sprintf("**%s**\n\n%s", cleanTitle, news.RussianContent),
+		FileName: "image.jpg",
 	}
 
 	_, err := ts.bot.Send(ts.channel, doc, &telebot.SendOptions{
@@ -115,10 +134,13 @@ func (ts *TelegramService) sendWithAlternativeMethod(news models.LLMResult, imag
 
 // Метод разделения на несколько сообщений
 func (ts *TelegramService) sendWithSplitMessages(news models.LLMResult, imagePath string) error {
+	// Очищаем заголовок
+	cleanTitle := cleanTitle(news.RussianTitle)
+
 	// Сначала отправляем изображение с заголовком
 	photo := &telebot.Photo{
 		File:    telebot.FromDisk(imagePath),
-		Caption: fmt.Sprintf("**%s**", news.RussianTitle),
+		Caption: fmt.Sprintf("**%s**", cleanTitle),
 	}
 
 	_, err := ts.bot.Send(ts.channel, photo, &telebot.SendOptions{
@@ -131,20 +153,17 @@ func (ts *TelegramService) sendWithSplitMessages(news models.LLMResult, imagePat
 
 	log.Printf("  ✅ Image with title sent")
 
-	// Затем отправляем текст статьи частями если он очень длинный
-	text := news.RussianContent
-	maxLength := 4096 // Максимальная длина текстового сообщения в Telegram
+	// Затем отправляем текст статьи
+	time.Sleep(500 * time.Millisecond)
 
-	if len(text) <= maxLength {
-		// Если текст короткий, отправляем одним сообщением
-		time.Sleep(500 * time.Millisecond)
-		_, err = ts.bot.Send(ts.channel, text, &telebot.SendOptions{
-			ParseMode: telebot.ModeMarkdown,
-		})
-	} else {
-		// Если текст длинный, разбиваем на части
-		ts.sendLongText(text)
+	// Отправляем только содержание
+	if len(news.RussianContent) > 4096 {
+		return ts.sendLongText(news.RussianContent)
 	}
+
+	_, err = ts.bot.Send(ts.channel, news.RussianContent, &telebot.SendOptions{
+		ParseMode: telebot.ModeMarkdown,
+	})
 
 	if err != nil {
 		log.Printf("  ⚠️ Failed to send text part: %v", err)
@@ -215,8 +234,11 @@ func findLastNewline(text string) int {
 }
 
 func (ts *TelegramService) SendTextOnly(news models.LLMResult) error {
-	// Отправляем полный текст с заголовком
-	text := fmt.Sprintf("**%s**\n\n%s", news.RussianTitle, news.RussianContent)
+	// Очищаем заголовок
+	//cleanTitle := cleanTitle(news.RussianTitle)
+
+	// Формируем полный текст с очищенным заголовком
+	text := fmt.Sprintf("**%s**", news.RussianContent)
 
 	// Если текст слишком длинный, разбиваем на части
 	if len(text) > 4096 {
