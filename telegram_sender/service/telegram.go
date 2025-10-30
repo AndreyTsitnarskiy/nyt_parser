@@ -49,24 +49,80 @@ func NewTelegramService(cfg *config.Config) (*TelegramService, error) {
 	}, nil
 }
 
-// cleanTitle убирает лишнее форматирование из заголовка
-func cleanTitle(title string) string {
-	// Убираем ** в начале и конце если они есть
-	title = strings.TrimPrefix(title, "**")
-	title = strings.TrimSuffix(title, "**")
-	// Убираем лишние кавычки если они есть
-	title = strings.TrimPrefix(title, "\"")
-	title = strings.TrimSuffix(title, "\"")
-	title = strings.TrimSpace(title)
-	return title
+// extractFullTitleAndContent извлекает полный заголовок и очищает содержание
+func extractFullTitleAndContent(russianContent string) (string, string) {
+	// Пробуем разные форматы заголовка
+
+	// Формат 1: **"заголовок"**\n\nтекст
+	startMarker := "**\""
+	endMarker := "\"**"
+	startIdx := strings.Index(russianContent, startMarker)
+	if startIdx != -1 {
+		contentStart := startIdx + len(startMarker)
+		endIdx := strings.Index(russianContent[contentStart:], endMarker)
+		if endIdx != -1 {
+			endIdx += contentStart
+			fullTitle := russianContent[contentStart:endIdx]
+			content := strings.TrimSpace(russianContent[endIdx+len(endMarker):])
+			return fullTitle, content
+		}
+	}
+
+	// Формат 2: "заголовок"\n\nтекст (только кавычки)
+	startMarker = "\""
+	endMarker = "\""
+	startIdx = strings.Index(russianContent, startMarker)
+	if startIdx != -1 {
+		contentStart := startIdx + len(startMarker)
+		endIdx := strings.Index(russianContent[contentStart:], endMarker)
+		if endIdx != -1 {
+			endIdx += contentStart
+			fullTitle := russianContent[contentStart:endIdx]
+			// Проверяем, что после кавычек идет перенос строки
+			remaining := strings.TrimSpace(russianContent[endIdx+len(endMarker):])
+			if strings.HasPrefix(remaining, "\n") || len(remaining) > 50 {
+				// Это похоже на заголовок, извлекаем его
+				content := remaining
+				return fullTitle, content
+			}
+		}
+	}
+
+	// Формат 3: **заголовок**\n\nтекст (без кавычек)
+	startMarker = "**"
+	endMarker = "**"
+	startIdx = strings.Index(russianContent, startMarker)
+	if startIdx != -1 {
+		contentStart := startIdx + len(startMarker)
+		endIdx := strings.Index(russianContent[contentStart:], endMarker)
+		if endIdx != -1 {
+			endIdx += contentStart
+			fullTitle := russianContent[contentStart:endIdx]
+			// Проверяем, что это не слишком длинный текст (должен быть заголовок)
+			if len(fullTitle) < 200 && (strings.Contains(russianContent[endIdx+len(endMarker):], "\n") ||
+				strings.TrimSpace(russianContent[endIdx+len(endMarker):]) != "") {
+				content := strings.TrimSpace(russianContent[endIdx+len(endMarker):])
+				return fullTitle, content
+			}
+		}
+	}
+
+	// Если не нашли форматированный заголовок, возвращаем как есть
+	return "", russianContent
 }
 
 func (ts *TelegramService) SendNewsWithImage(news models.LLMResult, imagePath string) error {
-	// Очищаем заголовок от лишнего форматирования
-	cleanTitle := cleanTitle(news.RussianTitle)
+	// Извлекаем полный заголовок и очищаем содержание
+	fullTitle, cleanContent := extractFullTitleAndContent(news.RussianContent)
 
-	// Формируем полный текст - используем очищенный заголовок и содержание
-	fullText := fmt.Sprintf("**%s**\n\n%s", cleanTitle, news.RussianContent)
+	// Если не удалось извлечь полный заголовок, используем короткий из russian_title
+	if fullTitle == "" {
+		fullTitle = strings.TrimSuffix(news.RussianTitle, ":")
+		cleanContent = news.RussianContent
+	}
+
+	// Формируем полный текст
+	fullText := fmt.Sprintf("**%s**\n\n%s", fullTitle, cleanContent)
 
 	log.Printf("  📏 Full text length: %d characters", len(fullText))
 
@@ -86,7 +142,7 @@ func (ts *TelegramService) SendNewsWithImage(news models.LLMResult, imagePath st
 	// Создаем фото из файла
 	photo := &telebot.Photo{
 		File:    telebot.FromDisk(fullImagePath),
-		Caption: fullText, // Отправляем полный текст как подпись
+		Caption: fullText,
 	}
 
 	// Отправляем сообщение с фото и длинной подписью
@@ -95,7 +151,6 @@ func (ts *TelegramService) SendNewsWithImage(news models.LLMResult, imagePath st
 	})
 
 	if err != nil {
-		// Если не получилось с длинной подписью, пробуем альтернативный метод
 		log.Printf("  ⚠️ Failed with long caption: %v", err)
 		log.Printf("  🔄 Trying alternative method...")
 		return ts.sendWithAlternativeMethod(news, fullImagePath)
@@ -107,13 +162,20 @@ func (ts *TelegramService) SendNewsWithImage(news models.LLMResult, imagePath st
 
 // Альтернативный метод отправки для длинных текстов
 func (ts *TelegramService) sendWithAlternativeMethod(news models.LLMResult, imagePath string) error {
-	// Очищаем заголовок
-	cleanTitle := cleanTitle(news.RussianTitle)
+	// Извлекаем полный заголовок и очищаем содержание
+	fullTitle, cleanContent := extractFullTitleAndContent(news.RussianContent)
 
-	// Метод 1: Пытаемся отправить как документ с подписью
+	if fullTitle == "" {
+		fullTitle = strings.TrimSuffix(news.RussianTitle, ":")
+		cleanContent = news.RussianContent
+	}
+
+	fullText := fmt.Sprintf("**%s**\n\n%s", fullTitle, cleanContent)
+
+	// Пытаемся отправить как документ с подписью
 	doc := &telebot.Document{
 		File:     telebot.FromDisk(imagePath),
-		Caption:  fmt.Sprintf("**%s**\n\n%s", cleanTitle, news.RussianContent),
+		Caption:  fullText,
 		FileName: "image.jpg",
 	}
 
@@ -122,9 +184,7 @@ func (ts *TelegramService) sendWithAlternativeMethod(news models.LLMResult, imag
 	})
 
 	if err != nil {
-		log.Printf("  ⚠️ Failed with document method: %v", err)
-		log.Printf("  🔄 Trying split method...")
-		// Метод 2: Разделяем на несколько сообщений
+		log.Printf("  ⚠️ Failed with document method: %v")
 		return ts.sendWithSplitMessages(news, imagePath)
 	}
 
@@ -134,13 +194,18 @@ func (ts *TelegramService) sendWithAlternativeMethod(news models.LLMResult, imag
 
 // Метод разделения на несколько сообщений
 func (ts *TelegramService) sendWithSplitMessages(news models.LLMResult, imagePath string) error {
-	// Очищаем заголовок
-	cleanTitle := cleanTitle(news.RussianTitle)
+	// Извлекаем полный заголовок и очищаем содержание
+	fullTitle, cleanContent := extractFullTitleAndContent(news.RussianContent)
+
+	if fullTitle == "" {
+		fullTitle = strings.TrimSuffix(news.RussianTitle, ":")
+		cleanContent = news.RussianContent
+	}
 
 	// Сначала отправляем изображение с заголовком
 	photo := &telebot.Photo{
 		File:    telebot.FromDisk(imagePath),
-		Caption: fmt.Sprintf("**%s**", cleanTitle),
+		Caption: fmt.Sprintf("**%s**", fullTitle),
 	}
 
 	_, err := ts.bot.Send(ts.channel, photo, &telebot.SendOptions{
@@ -157,11 +222,11 @@ func (ts *TelegramService) sendWithSplitMessages(news models.LLMResult, imagePat
 	time.Sleep(500 * time.Millisecond)
 
 	// Отправляем только содержание
-	if len(news.RussianContent) > 4096 {
-		return ts.sendLongText(news.RussianContent)
+	if len(cleanContent) > 4096 {
+		return ts.sendLongText(cleanContent)
 	}
 
-	_, err = ts.bot.Send(ts.channel, news.RussianContent, &telebot.SendOptions{
+	_, err = ts.bot.Send(ts.channel, cleanContent, &telebot.SendOptions{
 		ParseMode: telebot.ModeMarkdown,
 	})
 
@@ -176,7 +241,7 @@ func (ts *TelegramService) sendWithSplitMessages(news models.LLMResult, imagePat
 
 // Отправка длинного текста частями
 func (ts *TelegramService) sendLongText(text string) error {
-	maxLength := 4000 // Оставляем запас
+	maxLength := 4000
 	start := 0
 
 	for start < len(text) {
@@ -185,13 +250,10 @@ func (ts *TelegramService) sendLongText(text string) error {
 			end = len(text)
 		}
 
-		// Пытаемся обрезать на границе предложения
 		if end < len(text) {
-			// Ищем последнюю точку в этом отрезке
 			if lastDot := findLastSentenceBoundary(text[start:end]); lastDot != -1 {
 				end = start + lastDot + 1
 			}
-			// Или последний перенос строки
 			if lastNewline := findLastNewline(text[start:end]); lastNewline != -1 {
 				end = start + lastNewline + 1
 			}
@@ -207,7 +269,7 @@ func (ts *TelegramService) sendLongText(text string) error {
 		}
 
 		start = end
-		time.Sleep(500 * time.Millisecond) // Пауза между сообщениями
+		time.Sleep(500 * time.Millisecond)
 	}
 
 	return nil
@@ -215,7 +277,6 @@ func (ts *TelegramService) sendLongText(text string) error {
 
 // Вспомогательные функции для поиска границ предложений
 func findLastSentenceBoundary(text string) int {
-	// Ищем последнюю точку, восклицательный или вопросительный знак
 	for i := len(text) - 1; i >= 0; i-- {
 		if text[i] == '.' || text[i] == '!' || text[i] == '?' {
 			return i
@@ -234,13 +295,16 @@ func findLastNewline(text string) int {
 }
 
 func (ts *TelegramService) SendTextOnly(news models.LLMResult) error {
-	// Очищаем заголовок
-	//cleanTitle := cleanTitle(news.RussianTitle)
+	// Извлекаем полный заголовок и очищаем содержание
+	fullTitle, cleanContent := extractFullTitleAndContent(news.RussianContent)
 
-	// Формируем полный текст с очищенным заголовком
-	text := fmt.Sprintf("**%s**", news.RussianContent)
+	if fullTitle == "" {
+		fullTitle = strings.TrimSuffix(news.RussianTitle, ":")
+		cleanContent = news.RussianContent
+	}
 
-	// Если текст слишком длинный, разбиваем на части
+	text := fmt.Sprintf("**%s**\n\n%s", fullTitle, cleanContent)
+
 	if len(text) > 4096 {
 		return ts.sendLongText(text)
 	}
